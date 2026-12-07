@@ -26,7 +26,7 @@ reviewers: { actors: ["reviewer[bot]"], vendors: { codex: ["reviewer[bot]"] } }
 notifications: { telegram: { enabled: true } }
 `;
 
-function mainFixture({ failSticky = false, policyYaml = mainPolicy } = {}) {
+function mainFixture({ failSticky = false, policyYaml = mainPolicy, humanReviews = [] } = {}) {
   const calls = [];
   const sha = 'aaaa000011112222333344445555666677778888';
   const pr = {
@@ -47,7 +47,10 @@ function mainFixture({ failSticky = false, policyYaml = mainPolicy } = {}) {
     },
     paginate: async (path) => {
       if (path === '/repos/o/r/pulls/12/files') return [{ filename: '.github/workflows/ci.yml', additions: 1, deletions: 0 }];
-      if (path === '/repos/o/r/pulls/12/reviews') return [{ id: 8, user: { login: 'reviewer[bot]' }, commit_id: sha, state: 'APPROVED' }];
+      if (path === '/repos/o/r/pulls/12/reviews') {
+        return [{ id: 8, user: { login: 'reviewer[bot]' }, commit_id: sha, state: 'APPROVED' },
+          ...humanReviews.map((r, i) => ({ id: 100 + i, commit_id: sha, ...r }))];
+      }
       if (path === '/repos/o/r/commits/' + sha + '/check-runs?filter=latest') return [{ name: 'test', status: 'completed', conclusion: 'success' }];
       return []; // includes /repos/o/r/issues/12/events — no opt-in label in this fixture
     },
@@ -59,7 +62,7 @@ function mainFixture({ failSticky = false, policyYaml = mainPolicy } = {}) {
     GITHUB_EVENT_PATH: new URL('./fixtures/pull_request.opened.json', import.meta.url).pathname,
     GITHUB_SERVER_URL: 'https://github.example', AI_ORCH_TELEGRAM_BOT_TOKEN: 'token', AI_ORCH_TELEGRAM_CHAT_ID: 'chat',
   };
-  return { calls, gh, env };
+  return { calls, gh, env, sha };
 }
 
 test('main: requests human review before persisting the state that latches it as done (codex review round 1 finding on #1)', async () => {
@@ -376,6 +379,53 @@ test('main: should_fix is recorded before postGate/labels, so a later failure th
   }
 });
 
+// #515: a human who already approved the exact head the agents just declared ai:ready has
+// reached consensus with them — re-requesting that human only flips GitHub's UI back to
+// "review pending" (the approval itself stays APPROVED).
+const reviewRequests = (calls) => calls.filter((c) => c.path === '/repos/o/r/pulls/12/requested_reviewers');
+const stickyState = (calls) => parseStateComment(calls.find((c) => c.method === 'POST' && c.path === '/repos/o/r/issues/12/comments').body.body);
+
+test('main: ai:ready does not re-request a human who already approved the current head, and keeps the latch (#515)', async () => {
+  const { calls, env, gh } = mainFixture({ humanReviews: [{ user: { login: 'human' }, state: 'APPROVED' }] });
+  await main({ env, gh, sendTelegram: async () => true });
+
+  assert.equal(reviewRequests(calls).length, 0);
+  // Nothing failed — unlike the "no reviewer exists" case, the latch must stay set or
+  // every later event would retry a request that is deliberately never sent.
+  assert.equal(stickyState(calls).readyReviewRequested, true);
+});
+
+test('main: ai:ready still requests a human whose approval is on an older head (#515)', async () => {
+  const { calls, env, gh } = mainFixture({ humanReviews: [{ user: { login: 'human' }, state: 'APPROVED', commit_id: 'old0000' }] });
+  await main({ env, gh, sendTelegram: async () => true });
+
+  assert.deepEqual(reviewRequests(calls).map((c) => c.body), [{ reviewers: ['human'] }]);
+});
+
+test('main: a later COMMENTED review does not revoke an approval on the current head (#515)', async () => {
+  const { calls, env, gh } = mainFixture({
+    humanReviews: [{ user: { login: 'human' }, state: 'APPROVED' }, { user: { login: 'human' }, state: 'COMMENTED' }],
+  });
+  await main({ env, gh, sendTelegram: async () => true });
+
+  assert.equal(reviewRequests(calls).length, 0);
+});
+
+test('main: a dismissed approval is not consensus, so the request still goes out (#515)', async () => {
+  const { calls, env, gh } = mainFixture({ humanReviews: [{ user: { login: 'human' }, state: 'DISMISSED' }] });
+  await main({ env, gh, sendTelegram: async () => true });
+
+  assert.equal(reviewRequests(calls).length, 1);
+});
+
+test('main: with two listed humans only the one who has not approved the head is requested (#515)', async () => {
+  const twoHumans = mainPolicy.replace('humans: [human]', 'humans: [human, other]');
+  const { calls, env, gh } = mainFixture({ policyYaml: twoHumans, humanReviews: [{ user: { login: 'human' }, state: 'APPROVED' }] });
+  await main({ env, gh, sendTelegram: async () => true });
+
+  assert.deepEqual(reviewRequests(calls).map((c) => c.body), [{ reviewers: ['other'] }]);
+});
+
 test('main: failed ready Telegram send retries only the notification latch', async () => {
   const { calls, env, gh } = mainFixture();
   await main({ env, gh, sendTelegram: async () => false });
@@ -414,6 +464,28 @@ test('main: failed needs-human Telegram send retries only the notification latch
   assert.equal(state.handoff.notified, false, 'failed send rolls back only the notify latch');
   assert.equal(state.handoff.done, true, 'the human review request already succeeded and must not be reissued');
   assert.equal(calls.filter((c) => c.path === '/repos/o/r/pulls/12/requested_reviewers').length, 1);
+});
+
+test('main: ai:needs-human still requests a human who already approved the head — no consensus there (#515)', async () => {
+  const sha = 'aaaa000011112222333344445555666677778888';
+  const stuck = newState(12, sha, 'active');
+  stuck.state = 'ai:fixing';
+  const { calls, env, gh } = mainFixture({ humanReviews: [{ user: { login: 'human' }, state: 'APPROVED' }] });
+  const basePaginate = gh.paginate;
+  gh.paginate = async (path) => {
+    if (path === '/repos/o/r/issues/12/comments') {
+      return [{ id: 50, user: { login: 'github-actions[bot]' }, body: renderComment(stuck) }];
+    }
+    return basePaginate(path);
+  };
+  env.PR_NUMBER = '12';
+  env.FIX_OUTCOME = 'failed';
+
+  await main({ env, gh, sendTelegram: async () => true, argv: ['node', 'orchestrate.js', 'fix-result'] });
+
+  const patch = calls.find((c) => c.method === 'PATCH' && c.path === '/repos/o/r/issues/comments/50');
+  assert.equal(parseStateComment(patch.body.body).state, 'ai:needs-human');
+  assert.deepEqual(reviewRequests(calls).map((c) => c.body), [{ reviewers: ['human'] }]);
 });
 
 test('main: failed no-op-round Telegram send retries its notify latch', async () => {

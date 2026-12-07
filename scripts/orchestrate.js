@@ -102,6 +102,20 @@ async function react(gh, repo, commentId, content) {
 }
 
 /**
+ * Which of `humans` have an approval that still stands on `headSha` — their latest review
+ * (a COMMENTED one doesn't revoke an approval on GitHub, so it's skipped) is APPROVED and
+ * was submitted against this exact head. A newer push, a CHANGES_REQUESTED, or a dismissal
+ * (state DISMISSED stays in the pool, so it supersedes an older approval) all return false.
+ */
+export function humansApprovedAtHead(reviews, { humans, headSha }) {
+  const latest = new Map();
+  for (const r of reviews ?? []) {
+    if (humans.includes(r.user?.login) && r.state !== 'COMMENTED') latest.set(r.user.login, r);
+  }
+  return new Set([...latest].filter(([, r]) => r.state === 'APPROVED' && r.commit_id === headSha).map(([login]) => login));
+}
+
+/**
  * A blocking review submitted by a listed human counts as first-class blocking
  * evidence — the phone-native way to command a fix round is to just review the PR.
  * Only REQUEST_CHANGES counts (approvals stay GitHub-native); newest human review
@@ -1042,13 +1056,22 @@ export async function main({ env = process.env, gh: injectedGh, sendTelegram = d
         }
       } else if (effect.type === 'request-human-review') {
         // GitHub rejects the whole request if it includes the PR's own author.
-        const reviewers = policy.humans.filter((h) => h !== pr.author);
+        const eligible = policy.humans.filter((h) => h !== pr.author);
+        // #515: agents and a human already agree on this exact head — re-requesting would
+        // only flip that human's still-APPROVED review back to "pending" in GitHub's UI.
+        // ai:ready only: the ai:needs-human handoff means the agents did NOT reach
+        // consensus, so it keeps pinging.
+        const approved = next.state === 'ai:ready'
+          ? humansApprovedAtHead(reviews, { humans: eligible, headSha: pr.headSha }) : new Set();
+        const reviewers = eligible.filter((h) => !approved.has(h));
         // No non-author reviewer exists (e.g. policy.humans has exactly one entry and
         // it's the PR's own author) — nothing was actually requested, so this must be
         // treated the same as a failed request below, not silently left latched as
         // done (round 3 finding on #1): otherwise the latch never re-opens, not even
         // once a second human is added to the base policy later.
-        const requested = reviewers.length
+        // Everyone left already approved: nothing failed and nothing is owed, so this counts
+        // as requested (latch stays set) — unlike an empty `eligible`, which still rolls back.
+        const requested = eligible.length && !reviewers.length ? true : reviewers.length
           ? await gh.request('POST', `/repos/${repo}/pulls/${prNumber}/requested_reviewers`,
             { reviewers }).then(() => true, (err) => { console.warn(`review request: ${err.message}`); return false; })
           : false;
