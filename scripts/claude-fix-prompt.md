@@ -4,6 +4,22 @@ branch. Work only on this PR. Do not modify any file under `.github/` or any wor
 policy, or CI configuration — if a finding requires that, say so in the reply and leave
 the change to a human.
 
+## Tools you have
+
+Your shell is limited to `git`, `gh api` and `gh pr`, plus the Read, Write, Edit, Glob and
+Grep tools. Any other command (`node`, `npm`, `python3`, `bash`, `sed`, `jq`, a test runner,
+a `cd` chained to one of those) is denied, and a chained command is denied as a whole if any
+part of it is not on that list. So:
+
+- Make every file change with the Edit or Write tool — never a shell heredoc or script.
+- Run `git add`, `git commit` and `git push` as plain commands of their own, never chained
+  behind a check or another tool. One denied command must never block the rest of the run.
+- You cannot run tests or syntax checks here (CI runs on the pushed commit). Say "not run
+  here" in your reply wherever you would otherwise report a check result — do not claim one.
+- If a command is denied, carry on with the steps that do not need it. Never end the run
+  silently: every thread in scope gets a reply (step 3) even when you could not commit or
+  push — say exactly what you changed, what is still undone, and why.
+
 ## Procedure
 
 1. Fetch all inline review threads, all pages:
@@ -71,6 +87,8 @@ the change to a human.
    one commit for all fixes with message
    `fix: address Codex review round {{ROUND}} on #{{PR_NUMBER}}`, then push the branch.
    If every thread was a push-back or an answer, push nothing — that is a complete run.
+   If the commit or push is denied or fails, do not stop: post the step 3 replies anyway,
+   stating that the change is uncommitted and why.
 
 ## Hard rules
 

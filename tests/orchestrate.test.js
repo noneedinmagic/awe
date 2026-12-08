@@ -1136,6 +1136,21 @@ test('claude-fix-prompt.md carries the {{THREAD_RESOLUTION_RULE}} placeholder ex
   assert.match(doc, /Reply to every unanswered thread/, 'the reply obligation is unconditional at every tier');
 });
 
+test('claude-fix-prompt.md names every tool the workflow allows the fixer, and keeps the reply-even-if-denied rule', () => {
+  const doc = readFileSync(new URL('../scripts/claude-fix-prompt.md', import.meta.url), 'utf8');
+  const wf = readFileSync(new URL('../.github/workflows/orchestrator.yml', import.meta.url), 'utf8');
+  const allowed = wf.match(/--allowedTools "([^"]+)"/)?.[1];
+  assert.ok(allowed, 'orchestrator.yml sets --allowedTools for the fix step');
+  // Each allowed tool, reduced to its command word ("Bash(gh api:*)" -> "gh api"), must be
+  // named in the prompt, so the two lists cannot drift apart silently.
+  for (const tool of allowed.split(',')) {
+    const name = tool.match(/^Bash\((.+?):\*\)$/)?.[1] ?? tool;
+    assert.ok(doc.includes(name), `prompt must mention allowed tool "${name}"`);
+  }
+  assert.match(doc, /Never end the run\s+silently/);
+  assert.match(doc, /post the step 3 replies anyway/);
+});
+
 test('safeHandoffThreads returns the qualified threads on success', async () => {
   const gh = { graphql: async () => ({
     repository: { pullRequest: { reviewThreads: {
