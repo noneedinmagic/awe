@@ -172,6 +172,12 @@ jobs:
           # (should_fix), so enumerate the known bots rather than '*'. Derived from
           # the caller's own policy (#290) — no fleet identity hardcoded here.
           allowed_bots: ${{ needs.orchestrate.outputs.allowed_bots }}
+          # The action treats every bot-authored PR as having an author without write
+          # access and, by default, denies shells/interpreters/test runners on it, even
+          # if --allowedTools lists them. Fix rounds only run on PRs by policy-listed
+          # authors (isEligible), so this opts the fix step out of that default. It does
+          # not allow anything by itself: the --allowedTools below still decides.
+          restrict_untrusted_prs: "false"
           prompt: ${{ steps.prompt.outputs.prompt }}
           # `fixer-failed` handoffs have been the dominant "stuck" cause (is_error:true,
           # ~2s, zero turns, $0 cost — the SDK errors before any real work), and the
