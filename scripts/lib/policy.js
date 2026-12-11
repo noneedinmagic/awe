@@ -256,15 +256,18 @@ export function parsePolicy(yamlText) {
   if (threadAuthority !== 'fixer' && !backends.reviewer.includes('local-agent')) {
     fail('`reviewers.thread_authority` other than `fixer` requires `backends.reviewer` to include `local-agent`');
   }
-  // desiredReviewer() treats an actor with no vendor entry as "unknown", which falls
-  // back to reviewerActors[0]. If that first actor is itself the unmapped one and also
-  // the PR's author, desiredReviewer(author) returns the author, and needsReview()'s
-  // self-review guard then rejects every sweep forever — the PR sits in `ai:reviewing`
-  // with no error, no reviewer, and no human signal. Fail at parse time instead.
+  // A `reviewers.actors` entry listed under neither vendor is a vendorless (neutral)
+  // reviewer: desiredReviewer() picks it for every author when listed first (an author with
+  // no vendor gets reviewerActors[0]; a vendored author never matches its null vendor). That
+  // is only safe while it never authors PRs — if the first actor is itself the PR's author,
+  // desiredReviewer(author) returns the author and needsReview()'s self-review guard rejects
+  // every sweep forever: the PR sits in `ai:reviewing` with no error, no reviewer, and no
+  // human signal. `authors` is required and non-empty, so fail at parse time instead.
   if (backends.reviewer.includes('local-agent')) {
     for (const actor of reviewerActors) {
-      if (!vendors.claude.includes(actor) && !vendors.codex.includes(actor)) {
-        fail(`\`reviewers.actors\` entry \`${actor}\` has no vendor in \`reviewers.vendors\` (claude/codex) — add it or desiredReviewer() cannot cross-vendor-select it`);
+      if (vendors.claude.includes(actor) || vendors.codex.includes(actor)) continue;
+      if (authors.includes(actor)) {
+        fail(`\`reviewers.actors\` entry \`${actor}\` has no vendor in \`reviewers.vendors\` and is also listed in \`authors\` — a vendorless reviewer must never author PRs (self-review guard deadlock)`);
       }
     }
   }

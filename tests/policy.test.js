@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  parsePolicy, PolicyError, applyMaxRoundsOverride, echoEnabled, isEligible, resolveOptinApplier,
+  parsePolicy, PolicyError, applyMaxRoundsOverride, echoEnabled, isEligible, resolveOptinApplier, desiredReviewer,
 } from '../scripts/lib/policy.js';
 
 const template = readFileSync(new URL('../templates/ai-policy.yml', import.meta.url), 'utf8');
@@ -70,6 +70,41 @@ test('reviewers.vendors: required for local-agent, no fleet-specific default lea
     + 'reviewers: {actors: [x], vendors: {claude: [x], codex: [y]}}\n',
   );
   assert.deepEqual(withVendors.reviewerVendors, { claude: ['x'], codex: ['y'] });
+});
+
+// #551: a vendorless (neutral) reviewer actor — listed under neither vendor — is legal as long
+// as it never authors PRs; the schema grows no third vendor key.
+const NEUTRAL = 'geth-sentinel[bot]';
+const TALI = 'tali[bot]';
+const GARRUS = 'garrus[bot]';
+const neutralPolicy = (actors, authors = [TALI, GARRUS]) => 'version: 1\n'
+  + `authors: ${JSON.stringify(authors)}\nhumans: [h]\nbackends: {reviewer: [local-agent]}\n`
+  + `reviewers: {actors: ${JSON.stringify(actors)}, vendors: {claude: [${JSON.stringify(TALI)}], codex: [${JSON.stringify(GARRUS)}]}}\n`;
+
+test('reviewers.actors: a vendorless actor parses when it is not an author (#551)', () => {
+  const p = parsePolicy(neutralPolicy([NEUTRAL]));
+  assert.deepEqual(p.reviewerActors, [NEUTRAL]);
+  assert.deepEqual(p.reviewerVendors, { claude: [TALI], codex: [GARRUS] });
+});
+
+test('reviewers.actors: a vendorless actor that is also an author is rejected with a clear message (#551)', () => {
+  assert.throws(
+    () => parsePolicy(neutralPolicy([NEUTRAL], [TALI, NEUTRAL])),
+    (err) => err instanceof PolicyError && err.message.includes(NEUTRAL) && /must never author PRs/.test(err.message),
+  );
+});
+
+test('desiredReviewer: a vendorless actor listed first is chosen for every author kind; listed last it loses to a cross-vendor actor (#551)', () => {
+  const first = parsePolicy(neutralPolicy([NEUTRAL, TALI, GARRUS]));
+  // vendored authors never match the null vendor; human + unknown bot hit the authorVendor === null early return
+  for (const author of [TALI, GARRUS, 'h', 'dependabot[bot]']) {
+    assert.equal(desiredReviewer(author, first), NEUTRAL, author);
+  }
+  const last = parsePolicy(neutralPolicy([TALI, GARRUS, NEUTRAL]));
+  assert.equal(desiredReviewer(TALI, last), GARRUS);
+  assert.equal(desiredReviewer(GARRUS, last), TALI);
+  // human/unknown authors take actors[0], the vendored one — the neutral actor is never reached
+  assert.equal(desiredReviewer('h', last), TALI);
 });
 
 test('reviewers.vendors: cloud-only default when unset, no fleet identity (#290)', () => {
