@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import {
   resolveEvent, computeCiStatus, managedLabelNames, desiredLabels, findSticky,
   parseAiCommand, looksLikeAiCommand, safeHandoffThreads, classifierThreads, classifierThreadsDetailed, shouldEcho,
-  threadResolutionRule, DISPUTE_REASON_LABELS, CI_LABELS, notifyCrash, main, run,
+  threadResolutionRule, THREAD_RESOLUTION_RULES, DISPUTE_REASON_LABELS, CI_LABELS, notifyCrash, main, run,
   computeAllowedBots,
 } from '../scripts/orchestrate.js';
 import { parsePolicy, isEligible } from '../scripts/lib/policy.js';
@@ -1122,6 +1122,21 @@ test('threadResolutionRule: fixer/adjudicate get the original resolve instructio
   const reviewerRule = threadResolutionRule(reviewerPolicy);
   assert.match(reviewerRule, /Never resolve any review thread/);
   assert.doesNotMatch(reviewerRule, /resolveReviewThread/, 'no resolve mutation instruction at this tier');
+});
+
+test('render-prompt fallback rule matches the fixer rule in orchestrate.js', () => {
+  const yml = readFileSync(new URL('../actions/orchestrate/action.yml', import.meta.url), 'utf8');
+  const quoted = yml.match(/^ *THREAD_RESOLUTION_RULE='(.*)'$/m)?.[1];
+  assert.ok(quoted, 'fallback assignment not found in action.yml');
+  const APOSTROPHE = `'"'"'`;
+  assert.ok(!quoted.replaceAll(APOSTROPHE, '').includes("'"), `unescaped apostrophe: write it as ${APOSTROPHE}`);
+  assert.equal(quoted.replaceAll(APOSTROPHE, "'"), threadResolutionRule({ threadAuthority: 'fixer' }));
+});
+
+test('THREAD_RESOLUTION_RULES stay safe for the render-prompt sed replacement', () => {
+  for (const [tier, rule] of Object.entries(THREAD_RESOLUTION_RULES)) {
+    assert.doesNotMatch(rule, /[/&\\]/, `${tier} rule would break or corrupt sed s/…/…/`);
+  }
 });
 
 test('threadResolutionRule: an unrecognized/missing tier falls back to the original instruction, never silently forbids resolving', () => {

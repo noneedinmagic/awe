@@ -587,7 +587,7 @@ export async function safeHandoffThreads(gh, repo, prNumber, policy) {
 // fixer never resolves anything — the reviewer sweep is the sole resolver, always after
 // re-verifying — so telling the fixer to resolve would be a live instruction it's told
 // to ignore.
-const THREAD_RESOLUTION_RULES = {
+export const THREAD_RESOLUTION_RULES = {
   reviewer: 'Never resolve any review thread, regardless of outcome — not even one you '
     + 'just fixed. This repo\'s `reviewers.thread_authority: reviewer` setting reserves '
     + 'resolving threads for the reviewer, always after independently re-verifying '
