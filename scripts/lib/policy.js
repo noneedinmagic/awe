@@ -24,6 +24,7 @@ export const DEPENDENCY_MANIFESTS = [
 
 const MODES = ['dry-run', 'active', 'disabled'];
 const RISK_LEVELS = ['low', 'medium', 'high'];
+const MERGE_METHODS = ['merge', 'squash', 'rebase'];
 const REVIEWER_BACKENDS = ['codex', 'local-agent'];
 const FIXER_BACKENDS = ['claude-code-action', 'local-worker'];
 // Who may resolve a review thread — see docs/adr/0005-reviewer-owns-thread-lifecycle.md.
@@ -297,6 +298,12 @@ export function parsePolicy(yamlText) {
     if (typeof value !== 'string' || !value.trim()) fail(`\`label_names.${key}\` must be a non-empty string`);
   }
 
+  const manualOptinLabel = raw.manual_optin?.label ?? DEFAULTS.manual_optin.label;
+  if (typeof manualOptinLabel !== 'string' || !manualOptinLabel) fail('`manual_optin.label` must be a non-empty string');
+  const autoMerge = bool(raw.merge?.auto_merge, 'merge.auto_merge', DEFAULTS.merge.auto_merge);
+  const mergeMethod = raw.merge?.method ?? DEFAULTS.merge.method;
+  if (!MERGE_METHODS.includes(mergeMethod)) fail(`\`merge.method\` must be one of ${MERGE_METHODS.join(', ')}`);
+
   const prepr = {
     maxRounds: positiveInt(raw.prepr?.max_rounds, 'prepr.max_rounds', DEFAULTS.prepr.max_rounds),
     reviewers: raw.prepr?.reviewers
@@ -325,7 +332,7 @@ export function parsePolicy(yamlText) {
     echoFrequency: positiveIntOrNull(raw.echo_frequency, 'echo_frequency', DEFAULTS.echo_frequency),
     authors,
     humans,
-    manualOptinLabel: raw.manual_optin?.label ?? DEFAULTS.manual_optin.label,
+    manualOptinLabel,
     codexActor,
     reviewerActors,
     reviewerVendors: vendors,
@@ -349,8 +356,8 @@ export function parsePolicy(yamlText) {
       : DEFAULTS.required_checks,
     labelNames,
     merge: {
-      autoMerge: raw.merge?.auto_merge ?? DEFAULTS.merge.auto_merge,
-      method: raw.merge?.method ?? DEFAULTS.merge.method,
+      autoMerge,
+      method: mergeMethod,
     },
     notifications: {
       telegram: {

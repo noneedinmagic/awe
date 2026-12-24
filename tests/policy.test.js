@@ -222,3 +222,16 @@ test('resolveOptinApplier: latest matching labeled event wins; no event resolves
   assert.deepEqual(await resolveOptinApplier(gh, 'o/r', 12, 'ai:managed'), { login: 'second', eventId: 3 });
   assert.equal(await resolveOptinApplier({ paginate: async () => [] }, 'o/r', 12, 'ai:managed'), null);
 });
+
+for (const [field, yaml] of [
+  ['manual_optin.label', 'manual_optin: { label: 42 }'],
+  ['merge.auto_merge', 'merge: { auto_merge: "yes" }'],
+  ['merge.method', 'merge: { method: fast-forward }'],
+]) {
+  test(`parsePolicy: rejects an invalid ${field}`, () => {
+    assert.throws(
+      () => parsePolicy(`version: 1\nauthors: [a]\nhumans: [h]\n${yaml}\n`),
+      (err) => err instanceof PolicyError && err.message.includes(`\`${field}\``),
+    );
+  });
+}
