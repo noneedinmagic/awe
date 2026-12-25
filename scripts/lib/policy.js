@@ -12,8 +12,9 @@ export const POLICY_PATH = '.github/ai-policy.yml';
 export const ORCHESTRATOR_COMMENTER = 'github-actions[bot]';
 
 // Invariants enforced in code, not configurable: an agent must never be able to
-// change orchestration/workflow/policy files and benefit from it in the same PR.
-export const BUILTIN_HUMAN_PATHS = ['.github/**'];
+// change orchestration/workflow/policy files and benefit from it in the same PR. The two
+// CODEOWNERS locations outside `.github/` are listed because that file feeds risk too.
+export const BUILTIN_HUMAN_PATHS = ['.github/**', '/CODEOWNERS', '/docs/CODEOWNERS'];
 
 export const DEPENDENCY_MANIFESTS = [
   'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',

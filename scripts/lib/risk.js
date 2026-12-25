@@ -66,11 +66,13 @@ function matchesFile(file, patterns) {
  * Deterministic risk classification.
  * @param {{filename: string, additions: number, deletions: number}[]} files PR changed files
  * @param {object} policy normalized policy from parsePolicy()
+ * @param {(path: string) => boolean} [isCodeOwned] from parseCodeowners(); adds to, never
+ *   cancels, the built-in and policy paths
  * @returns {{level: 'low'|'medium'|'high', humanRequired: boolean, reasons: string[], causes: string[]}}
  *   `causes` is a subset of RISK_CAUSES, dedup'd, in RISK_CAUSES order — a PR can earn
  *   several at once (e.g. a large PR that also bumps package.json).
  */
-export function classifyRisk(files, policy) {
+export function classifyRisk(files, policy, isCodeOwned = () => false) {
   const reasons = [];
   const causeSet = new Set();
   let level = 'low';
@@ -94,6 +96,18 @@ export function classifyRisk(files, policy) {
   }
 
   const depHits = files.filter((f) => matchesFile(f, DEPENDENCY_MANIFESTS));
+
+  // Files a built-in path or `dependency_changes: human` already flags are not repeated.
+  // Each name of a rename is resolved on its own, so the new one can't un-own the old.
+  const ownerHits = files.filter((f) => (isCodeOwned(f.filename)
+      || (f.previous_filename && isCodeOwned(f.previous_filename)))
+    && !builtinHits.includes(f)
+    && !(policy.risk.dependencyChanges === 'human' && depHits.includes(f)));
+  if (ownerHits.length) {
+    humanRequired = true;
+    bump('high', `CODEOWNERS paths changed: ${listFilenames(ownerHits)}`, 'configured-path');
+  }
+
   if (depHits.length) {
     const setting = policy.risk.dependencyChanges;
     const names = listFilenames(depHits);
