@@ -8,6 +8,7 @@ import {
 import {
   classifyRisk, RISK_CAUSES, unmatchedGlobs, hasUngatedCi,
 } from './lib/risk.js';
+import { CODEOWNERS_PATHS, parseCodeowners } from './lib/codeowners.js';
 import { latestCodexResult, inspectReview } from './lib/inspect-review.js';
 import { fetchReviewThreads, qualifyUnresolvedThreads, unansweredThreads, fixerRepliedAny } from './lib/review-threads.js';
 import { extractAdjudicationCards } from './lib/adjudication-cards.js';
@@ -420,6 +421,25 @@ async function loadPolicy(gh, repo, baseRef) {
   return parsePolicy(Buffer.from(file.content, 'base64').toString('utf8'));
 }
 
+// Read from the default branch, like the policy. Call only after loadPolicy succeeded on the
+// same ref: GitHub also answers 404 to a token without access, and the loaded policy rules
+// that out, so here a 404 means the file is absent. Raw media type because the JSON form
+// carries no content above 1 MB, which would read as an empty file.
+async function loadCodeowners(gh, repo, baseRef) {
+  for (const path of CODEOWNERS_PATHS) {
+    try {
+      const text = await gh.requestRaw(
+        `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(baseRef)}`,
+        'application/vnd.github.raw+json',
+      );
+      return parseCodeowners(text); // the first file found counts, even when empty
+    } catch (err) {
+      if (err.status !== 404) throw err;
+    }
+  }
+  return parseCodeowners('');
+}
+
 // A policy with a large `risk.human_required_paths` list can produce one warning per
 // unmatched glob — uncapped, that list (folded into the sticky comment's un-droppable
 // `core`, see state.js's renderComment) can push the comment body past GitHub's
@@ -828,14 +848,15 @@ export async function main({ env = process.env, gh: injectedGh, sendTelegram = d
     }
   }
 
-  const [files, reviews, inlineComments, checkRunsRaw] = await Promise.all([
+  const [files, reviews, inlineComments, checkRunsRaw, isCodeOwned] = await Promise.all([
     gh.paginate(`/repos/${repo}/pulls/${prNumber}/files`),
     gh.paginate(`/repos/${repo}/pulls/${prNumber}/reviews`),
     gh.paginate(`/repos/${repo}/pulls/${prNumber}/comments`),
     gh.paginate(`/repos/${repo}/commits/${pr.headSha}/check-runs?filter=latest`),
+    loadCodeowners(gh, repo, defaultBranch),
   ]);
 
-  const risk = classifyRisk(files, policy);
+  const risk = classifyRisk(files, policy, isCodeOwned);
   const ci = computeCiStatus(checkRunsRaw, policy.requiredChecks);
   // A listed human's blocking review outranks (and substitutes for) the agent result.
   const codexResult = humanBlockingResult(reviews, inlineComments, { humans: policy.humans, headSha: pr.headSha })

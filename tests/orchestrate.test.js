@@ -45,6 +45,8 @@ function mainFixture({ failSticky = false, policyYaml = mainPolicy, humanReviews
       if (method === 'POST' && path === '/repos/o/r/issues/12/comments') return { id: 91 };
       return null;
     },
+    // No CODEOWNERS anywhere, unless a test replaces this.
+    requestRaw: async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); },
     paginate: async (path) => {
       if (path === '/repos/o/r/pulls/12/files') return [{ filename: '.github/workflows/ci.yml', additions: 1, deletions: 0 }];
       if (path === '/repos/o/r/pulls/12/reviews') {
@@ -1276,4 +1278,48 @@ test('classifierThreadsDetailed: fixerReplied is computed from the full set, eve
   assert.equal((await run(policy, [mk(R)], null)).fixerReplied, null);
   // fetch failure → null, never a fabricated false
   assert.equal(await classifierThreadsDetailed({ graphql: async () => { throw new Error('boom'); } }, 'o/r', 1, policy), null);
+});
+
+// `files` maps a CODEOWNERS location to its text, or to an HTTP status to fail with.
+async function mainWithCodeowners(files) {
+  const { calls, env, gh } = mainFixture();
+  const reads = [];
+  gh.requestRaw = async (path, accept) => {
+    reads.push([path, accept]);
+    const hit = files[/\/contents\/(.*)\?ref=main$/.exec(path)[1]] ?? 404;
+    if (typeof hit === 'string') return hit;
+    throw Object.assign(new Error(`GitHub GET ${path} → ${hit}`), { status: hit });
+  };
+  const basePaginate = gh.paginate;
+  gh.paginate = async (path) => (path === '/repos/o/r/pulls/12/files'
+    ? [{ filename: 'src/a.js', additions: 1, deletions: 0 }]
+    : basePaginate(path));
+  await main({ env, gh, sendTelegram: async () => true });
+  const sticky = calls.find((c) => c.method === 'POST' && c.path === '/repos/o/r/issues/12/comments').body.body;
+  return { reads, sticky };
+}
+
+test('main: a 404 tries the next CODEOWNERS location, and the match shows in the sticky comment', async () => {
+  const { reads, sticky } = await mainWithCodeowners({ 'docs/CODEOWNERS': '/src/ @o' });
+  assert.deepEqual(reads, ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']
+    .map((p) => [`/repos/o/r/contents/${p}?ref=main`, 'application/vnd.github.raw+json']));
+  assert.match(sticky, /CODEOWNERS paths changed: src\/a\.js/);
+});
+
+test('main: three 404s mean no CODEOWNERS', async () => {
+  const { reads, sticky } = await mainWithCodeowners({});
+  assert.equal(reads.length, 3);
+  assert.doesNotMatch(sticky, /CODEOWNERS/);
+});
+
+test('main: the first CODEOWNERS found counts, even when empty', async () => {
+  const { reads, sticky } = await mainWithCodeowners({ '.github/CODEOWNERS': '', CODEOWNERS: '* @o' });
+  assert.equal(reads.length, 1);
+  assert.doesNotMatch(sticky, /CODEOWNERS/);
+});
+
+test('main: any other CODEOWNERS read error fails the run', async () => {
+  for (const status of [403, 500]) {
+    await assert.rejects(mainWithCodeowners({ '.github/CODEOWNERS': status }), { status });
+  }
 });
