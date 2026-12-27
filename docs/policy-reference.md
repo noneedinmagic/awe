@@ -27,7 +27,7 @@ never alter the policy it is judged by; policy changes take effect only after th
 | `reviewers.thread_authority` | `fixer` | local-agent sweep only: who resolves a review thread — `fixer` (today's behavior), `adjudicate` (fixer still resolves; the sweep re-adjudicates threads it pushed back on instead of blindly re-raising), `reviewer` (fixer never resolves; only the sweep does, always after re-verifying). Requires `backends.reviewer` to include `local-agent` when not `fixer`. Policy-file only — unlike `max_rounds`, there is no `AI_ORCH_*` repository-Variable override (ADR 0005) |
 | `backends.reviewer` | `[codex]` | ordered adapter chain (future fallback slots) |
 | `backends.fixer` | `[claude-code-action]` | ordered adapter chain; `local-worker` reserved for a future host-side backend |
-| `risk.human_required_paths` | template list | gitignore-style globs that force high risk + human review |
+| `risk.human_required_paths` | template list | gitignore-style globs that force high risk + human review, in addition to the paths CODEOWNERS owns ([below](#codeowners)) |
 | `risk.max_files_changed` / `max_lines_added` / `max_lines_deleted` | 25 / 600 / 400 | size limits; exceeding bumps risk to medium |
 | `risk.dependency_changes` | `human` | how manifest/lockfile edits are classified (`human` also forces human review) |
 | `risk.overrides` | `[]` | `{paths, risk}` pairs; may raise or lower level but can never clear a human requirement |
@@ -50,11 +50,29 @@ Each `risk.*` cause above also earns a `human:<cause>` label (`human:configured-
 treatment as its own `ci:green`/`ci:red`/`ci:pending` label, independent of `ai:ready`
 (ADR 0012).
 
+## CODEOWNERS
+
+Paths your CODEOWNERS file gives an owner are human-required too, in union with
+`risk.human_required_paths` and the built-in paths. There is no policy key.
+
+- The file is the first of `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS` on the
+  **default** branch, as for the policy. GitHub requests owner reviews from the PR's base
+  branch instead, so the two can differ on a PR that targets another branch.
+- Patterns follow CODEOWNERS rules, not the policy's globs: the last matching line wins,
+  `dir/` and `/dir` cover everything under the directory, `dir/*` covers direct children
+  only, and `!` lines are skipped.
+- A line with no owner un-owns its paths, but never cancels a built-in or
+  `risk.human_required_paths` match. Owners are not validated, so a line GitHub rejects for
+  its owner still counts here.
+- `*` with an owner makes every PR human-required.
+- A match raises the risk to high with the `configured-path` cause and a `CODEOWNERS paths
+  changed` reason. It doesn't block the gate.
+
 ## Hard invariants (not configurable)
 
-- Any PR touching `.github/**` (which includes this policy file and all workflows) is
-  human-required regardless of policy content: a formal GitHub review is requested from
-  `humans`, `risk:high` is labeled, and the Telegram ping's 👤 glyph reads red — but
+- Any PR touching `.github/**` (which includes this policy file and all workflows),
+  `CODEOWNERS` or `docs/CODEOWNERS` is human-required regardless of policy content: a
+  formal GitHub review is requested from `humans`, `risk:high` is labeled, and the Telegram ping's 👤 glyph reads red — but
   (ADR 0012) this does not keep the AI
   Policy Gate itself red. A clean review + green CI on such a PR reaches `ai:ready`
   (gate `success`) same as any other; "human-required" is a review-and-signal guarantee,

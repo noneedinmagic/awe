@@ -1,9 +1,9 @@
 # AI orchestration policy — copy to <consumer-repo>/.github/ai-policy.yml
 # Schema: schemas/ai-policy.schema.json in noneedinmagic/awe.
 # The orchestrator always reads this file from the repo's DEFAULT branch, so a PR
-# can never change the policy it is judged by. Any PR touching .github/** is
-# human-required regardless of what this file says — a review is requested and
-# risk is flagged high, but (by design) that no longer
+# can never change the policy it is judged by. Any PR touching .github/** or a
+# CODEOWNERS file is human-required regardless of what this file says — a review is
+# requested and risk is flagged high, but (by design) that no longer
 # keeps the AI Policy Gate itself red on a clean, green-CI PR. Nothing merges
 # automatically either way — merge.auto_merge stays false below.
 version: 1
@@ -69,6 +69,8 @@ backends:
 
 risk:
   # Template defaults — tune per repository. Matched gitignore-style.
+  # These add to the paths your CODEOWNERS file (on the default branch) gives an owner:
+  # both are human-required. See docs/policy-reference.md.
   human_required_paths:
     - migrations/**
     - infrastructure/**
