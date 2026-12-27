@@ -68,6 +68,14 @@ Paths your CODEOWNERS file gives an owner are human-required too, in union with
 - A match raises the risk to high with the `configured-path` cause and a `CODEOWNERS paths
   changed` reason. It doesn't block the gate.
 
+The status comment's **Policy sanity** section (also in the gate summary) warns about the
+following. These warnings are advisory and change neither the risk nor the gate.
+
+- An owned `*` or `**` line.
+- An owned pattern that matches no tracked file or submodule.
+- A file over 3 MB, which GitHub ignores.
+- Each line GitHub's `codeowners/errors` API rejects, or a failure to read that API.
+
 ## Hard invariants (not configurable)
 
 - Any PR touching `.github/**` (which includes this policy file and all workflows),

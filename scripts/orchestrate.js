@@ -8,7 +8,7 @@ import {
 import {
   classifyRisk, RISK_CAUSES, unmatchedGlobs, hasUngatedCi,
 } from './lib/risk.js';
-import { CODEOWNERS_PATHS, parseCodeowners } from './lib/codeowners.js';
+import { CODEOWNERS_PATHS, codeownersRules, parseCodeowners } from './lib/codeowners.js';
 import { latestCodexResult, inspectReview } from './lib/inspect-review.js';
 import { fetchReviewThreads, qualifyUnresolvedThreads, unansweredThreads, fixerRepliedAny } from './lib/review-threads.js';
 import { extractAdjudicationCards } from './lib/adjudication-cards.js';
@@ -424,20 +424,20 @@ async function loadPolicy(gh, repo, baseRef) {
 // Read from the default branch, like the policy. Call only after loadPolicy succeeded on the
 // same ref: GitHub also answers 404 to a token without access, and the loaded policy rules
 // that out, so here a 404 means the file is absent. Raw media type because the JSON form
-// carries no content above 1 MB, which would read as an empty file.
+// carries no content above 1 MB, which would read as an empty file. Returns the file's text,
+// or null when there is none.
 async function loadCodeowners(gh, repo, baseRef) {
   for (const path of CODEOWNERS_PATHS) {
     try {
-      const text = await gh.requestRaw(
+      return await gh.requestRaw( // the first file found counts, even when empty
         `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(baseRef)}`,
         'application/vnd.github.raw+json',
       );
-      return parseCodeowners(text); // the first file found counts, even when empty
     } catch (err) {
       if (err.status !== 404) throw err;
     }
   }
-  return parseCodeowners('');
+  return null;
 }
 
 // A policy with a large `risk.human_required_paths` list can produce one warning per
@@ -463,22 +463,29 @@ function truncateWarnings(warnings) {
   return kept;
 }
 
-// #267: advisory-only gate-time sanity checks on the policy itself, read from the same
-// default branch as the policy (git-trees API, one call — no repo checkout exists here, see
-// actions/orchestrate/action.yml). Only fetches workflow file contents when there's
-// actually something to check, to keep the common case (checks named, or no CI) cheap.
-async function policySanityWarnings(gh, repo, baseRef, policy) {
+// GitHub does not load a CODEOWNERS file above this size.
+const CODEOWNERS_MAX_BYTES = 3 * 1024 * 1024;
+
+// The checks that need the default branch's file listing (git-trees API, one call — no repo
+// checkout exists here, see actions/orchestrate/action.yml). Only fetches workflow file
+// contents when there's actually something to check, to keep the common case (checks named,
+// or no CI) cheap.
+async function trackedPathWarnings(gh, repo, baseRef, policy, ownedRules) {
   const warnings = [];
-  if (policy.risk.humanRequiredPaths.length === 0 && policy.requiredChecks.length > 0) return warnings;
+  const { humanRequiredPaths } = policy.risk;
+  if (humanRequiredPaths.length === 0 && ownedRules.length === 0 && policy.requiredChecks.length > 0) return warnings;
 
   const tree = await gh.request('GET', `/repos/${repo}/git/trees/${encodeURIComponent(baseRef)}?recursive=1`);
   // A truncated listing (huge repo) is a partial view — a glob that actually matches
   // could look zero-match just because its match lives past the truncation point, which
   // would misdirect someone to "fix" an already-correct line. Silence beats that.
   if (tree?.truncated) return warnings;
-  const blobs = (tree?.tree ?? []).filter((e) => e.type === 'blob');
+  const entries = tree?.tree ?? [];
+  const blobs = entries.filter((e) => e.type === 'blob');
+  // A submodule is a `commit` entry, and a PR that moves it reports its path as changed.
+  const tracked = entries.filter((e) => e.type === 'blob' || e.type === 'commit').map((e) => e.path);
 
-  for (const glob of unmatchedGlobs(policy.risk.humanRequiredPaths, blobs.map((b) => b.path))) {
+  for (const glob of unmatchedGlobs(humanRequiredPaths, tracked)) {
     warnings.push(`\`risk.human_required_paths\` glob \`${glob}\` matches no tracked files — check for a stale or typo'd path.`);
   }
 
@@ -491,6 +498,43 @@ async function policySanityWarnings(gh, repo, baseRef, policy) {
     if (hasUngatedCi(policy.requiredChecks, workflowFiles)) {
       warnings.push('`required_checks` is empty but `.github/workflows/` has CI that could gate PRs — name the checks explicitly.');
     }
+  }
+
+  // Each line's own pattern, not the last-match-wins result: a typo is a typo either way.
+  const unmatched = ownedRules.filter((r) => !tracked.some((f) => r.re.test(f)));
+  for (const pattern of new Set(unmatched.map((r) => r.pattern))) {
+    warnings.push(`CODEOWNERS pattern \`${pattern}\` matches no tracked path — check for a stale or typo'd line.`);
+  }
+  return warnings;
+}
+
+// GitHub's own list of bad CODEOWNERS lines. Only the line and kind are repeated: its
+// `message` is multi-line and quotes the line, whose `@owner` would ping from a comment.
+async function codeownersErrorWarnings(gh, repo, baseRef) {
+  try {
+    const res = await gh.request('GET', `/repos/${repo}/codeowners/errors?ref=${encodeURIComponent(baseRef)}`);
+    return (res?.errors ?? []).map((e) => `GitHub reports a CODEOWNERS error: \`${e.path}\` line ${e.line}, ${e.kind}.`);
+  } catch (err) {
+    return [`Could not read \`codeowners/errors\`, so CODEOWNERS syntax is unchecked: ${err.message}`];
+  }
+}
+
+// #267: advisory-only gate-time sanity checks on the policy and CODEOWNERS, both read from
+// the default branch. None of them changes a classification or a gate. `codeowners` is the
+// file's text, or null when there is none.
+async function policySanityWarnings(gh, repo, baseRef, policy, codeowners) {
+  const ownedRules = codeownersRules(codeowners ?? '').filter((r) => r.owned);
+  // These need no file listing, and come first so the cap cannot hide them.
+  const warnings = ownedRules.filter((r) => r.pattern === '*' || r.pattern === '**')
+    .map((r) => `CODEOWNERS line \`${r.pattern}\` has an owner, so every PR will be human-required.`);
+  if (Buffer.byteLength(codeowners ?? '') > CODEOWNERS_MAX_BYTES) {
+    warnings.push('CODEOWNERS is over 3 MB, so GitHub ignores it (no owner review requests). The orchestrator still applies it.');
+  }
+  if (codeowners !== null) warnings.push(...await codeownersErrorWarnings(gh, repo, baseRef));
+  try {
+    warnings.push(...await trackedPathWarnings(gh, repo, baseRef, policy, ownedRules));
+  } catch (err) {
+    console.warn(`policy sanity check: ${err.message}`);
   }
   return truncateWarnings(warnings);
 }
@@ -848,7 +892,7 @@ export async function main({ env = process.env, gh: injectedGh, sendTelegram = d
     }
   }
 
-  const [files, reviews, inlineComments, checkRunsRaw, isCodeOwned] = await Promise.all([
+  const [files, reviews, inlineComments, checkRunsRaw, codeowners] = await Promise.all([
     gh.paginate(`/repos/${repo}/pulls/${prNumber}/files`),
     gh.paginate(`/repos/${repo}/pulls/${prNumber}/reviews`),
     gh.paginate(`/repos/${repo}/pulls/${prNumber}/comments`),
@@ -856,7 +900,7 @@ export async function main({ env = process.env, gh: injectedGh, sendTelegram = d
     loadCodeowners(gh, repo, defaultBranch),
   ]);
 
-  const risk = classifyRisk(files, policy, isCodeOwned);
+  const risk = classifyRisk(files, policy, parseCodeowners(codeowners ?? ''));
   const ci = computeCiStatus(checkRunsRaw, policy.requiredChecks);
   // A listed human's blocking review outranks (and substitutes for) the agent result.
   const codexResult = humanBlockingResult(reviews, inlineComments, { humans: policy.humans, headSha: pr.headSha })
@@ -1145,7 +1189,7 @@ export async function main({ env = process.env, gh: injectedGh, sendTelegram = d
   // exactly that for anything thrown between here and postGate). Computed before the
   // sticky render so the warnings land where the operator reads (#277), not only in
   // the Checks-tab gate summary.
-  const policyWarnings = await policySanityWarnings(gh, repo, defaultBranch, policy)
+  const policyWarnings = await policySanityWarnings(gh, repo, defaultBranch, policy, codeowners)
     .catch((err) => { console.warn(`policy sanity check: ${err.message}`); return []; });
   for (const w of policyWarnings) console.log(`::warning::${w}`);
   const body = renderComment(next, { dryRunNote, handoffThreads, policyWarnings });
