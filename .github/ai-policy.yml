@@ -24,7 +24,9 @@ manual_optin:
   label: "ai:managed"
 
 reviewers:
-  actors: ["normandy-garrus[bot]", "normandy-tali[bot]"]
+  # One neutral reviewer for every PR; it runs the vendor opposite the author's. Tali and
+  # Garrus are authors only but stay in `vendors`, which that choice needs.
+  actors: ["geth-sentinel[bot]"]
   vendors:
     claude: ["normandy-tali[bot]", "claude[bot]"]
     codex: ["normandy-garrus[bot]", "chatgpt-codex-connector[bot]"]
