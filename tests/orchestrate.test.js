@@ -1323,3 +1323,120 @@ test('main: any other CODEOWNERS read error fails the run', async () => {
     await assert.rejects(mainWithCodeowners({ '.github/CODEOWNERS': status }), { status });
   }
 });
+
+// ── CODEOWNERS and tracked-path policy sanity warnings ───────────────────────
+
+const TREE_PATH = '/repos/o/r/git/trees/main?recursive=1';
+const ERRORS_PATH = '/repos/o/r/codeowners/errors?ref=main';
+const TRACKED = [
+  { path: 'src/a.js', type: 'blob', sha: 'b1' },
+  { path: 'engine', type: 'commit', sha: 'c1' },
+];
+
+// `errors` and `tree` are the two responses, or an Error to throw. `codeowners: null` is no file.
+async function sanityRun({
+  codeowners = null, policyYaml = mainPolicy, tree = { tree: TRACKED }, errors = { errors: [] },
+} = {}) {
+  const { calls, env, gh } = mainFixture({ policyYaml });
+  gh.requestRaw = async () => {
+    if (codeowners === null) throw Object.assign(new Error('Not Found'), { status: 404 });
+    return codeowners;
+  };
+  const baseRequest = gh.request;
+  gh.request = async (method, path, body) => {
+    const hit = { [TREE_PATH]: tree, [ERRORS_PATH]: errors }[path];
+    if (hit === undefined) return baseRequest(method, path, body);
+    calls.push({ method, path });
+    if (hit instanceof Error) throw hit;
+    return hit;
+  };
+  await main({ env, gh, sendTelegram: async () => true });
+  const sticky = calls.find((c) => c.method === 'POST' && c.path === '/repos/o/r/issues/12/comments').body.body;
+  const gate = calls.find((c) => c.method === 'POST' && c.path === '/repos/o/r/check-runs').body;
+  const warnings = gate.output.summary.split('⚠️ Policy sanity warnings:\n')[1]?.split('\n') ?? [];
+  return { calls, sticky, gate, warnings };
+}
+
+test('main: an owned `*` or `**` CODEOWNERS line warns that every PR will be human-required', async () => {
+  for (const pattern of ['*', '**']) {
+    const { warnings, sticky } = await sanityRun({ codeowners: `${pattern} @o` });
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(`\`${pattern}\``) && warnings[0].includes('every PR'), warnings[0]);
+    assert.match(sticky, /every PR/);
+  }
+  assert.deepEqual((await sanityRun({ codeowners: '*\n**' })).warnings, []);
+});
+
+test('main: an owned `**/` or `**/**` CODEOWNERS line warns that it matches no tracked path', async () => {
+  for (const pattern of ['**/', '**/**']) {
+    const { warnings } = await sanityRun({ codeowners: `${pattern} @o` });
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(`\`${pattern}\` matches no tracked path`), warnings[0]);
+  }
+});
+
+test('main: only an owned CODEOWNERS pattern matching no tracked path warns, submodules counted', async () => {
+  // Required checks named and no `human_required_paths`: the check must still run.
+  const { warnings } = await sanityRun({
+    policyYaml: `${mainPolicy}required_checks: [test]\n`,
+    codeowners: '/engine @o\n/src/ @o\n/typo/ @o\n/typo/ @p\n/unowned-typo/\n',
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /`\/typo\/` matches no tracked path/);
+});
+
+test('main: a human_required_paths glob naming a submodule does not warn', async () => {
+  const { warnings } = await sanityRun({
+    policyYaml: `${mainPolicy}risk: { human_required_paths: ["engine", "nope"] }\n`,
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /`nope` matches no tracked files/);
+});
+
+test('main: GitHub CODEOWNERS errors are shown as warnings, without quoting the offending line', async () => {
+  const { warnings } = await sanityRun({
+    codeowners: '/src/ @o',
+    errors: {
+      errors: [{
+        line: 3, kind: 'Unknown owner', path: '.github/CODEOWNERS',
+        source: '/x @ghost', message: 'Unknown owner on line 3\n\n  /x @ghost\n  ^',
+      }],
+    },
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\.github\/CODEOWNERS.*line 3.*Unknown owner/);
+  assert.doesNotMatch(warnings[0], /@ghost/);
+});
+
+test('main: codeowners/errors is not called when there is no CODEOWNERS file', async () => {
+  const { calls } = await sanityRun();
+  assert.equal(calls.filter((c) => c.path === ERRORS_PATH).length, 0);
+  assert.equal((await sanityRun({ codeowners: '' })).calls.filter((c) => c.path === ERRORS_PATH).length, 1);
+});
+
+test('main: a failed codeowners/errors call is a warning and leaves classification alone', async () => {
+  const clean = await sanityRun({ codeowners: '/src/ @o' });
+  const failed = await sanityRun({ codeowners: '/src/ @o', errors: new Error('403: forbidden') });
+  assert.equal(failed.warnings.length, 1);
+  assert.match(failed.warnings[0], /codeowners\/errors.*403: forbidden/);
+  assert.equal(failed.gate.conclusion, clean.gate.conclusion);
+  assert.deepEqual(parseStateComment(failed.sticky).risk, parseStateComment(clean.sticky).risk);
+});
+
+test('main: a CODEOWNERS file over 3 MB warns that GitHub ignores it', async () => {
+  const atLimit = `/src/ @o\n#${'x'.repeat(3 * 1024 * 1024 - 10)}`;
+  assert.deepEqual((await sanityRun({ codeowners: atLimit })).warnings, []);
+  const { warnings, sticky } = await sanityRun({ codeowners: `${atLimit}é` });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /over 3 MB.*GitHub ignores it/);
+  assert.equal(parseStateComment(sticky).risk.humanRequired, true);
+});
+
+test('main: warnings that need no tree survive a truncated or failed tree fetch', async () => {
+  for (const tree of [{ tree: [], truncated: true }, new Error('502: bad gateway')]) {
+    const { warnings } = await sanityRun({ codeowners: '* @o', tree, errors: new Error('500') });
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /every PR/);
+    assert.match(warnings[1], /codeowners\/errors/);
+  }
+});

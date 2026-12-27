@@ -65,11 +65,10 @@ export function toRegExp(pattern) {
 }
 
 /**
- * Parse a CODEOWNERS file into a `path → is it owned` test. The last matching line wins,
- * and a matching line with no owner un-owns. Owners are not validated: any token after the
+ * The file's pattern lines, in file order. Owners are not validated: any token after the
  * pattern counts, so a line GitHub would reject errs towards flagging.
  */
-export function parseCodeowners(text) {
+export function codeownersRules(text) {
   const rules = [];
   for (const line of text.replace(/^\uFEFF/, '').split('\n')) {
     // Fields are space- or tab-separated, except where `\` escapes the space.
@@ -78,8 +77,16 @@ export function parseCodeowners(text) {
     const [pattern, ...owners] = comment === -1 ? tokens : tokens.slice(0, comment);
     // GitHub does not support `!` negation and skips such lines.
     if (!pattern || pattern.startsWith('!')) continue;
-    rules.push({ re: toRegExp(pattern), owned: owners.length > 0 });
+    rules.push({ pattern, re: toRegExp(pattern), owned: owners.length > 0 });
   }
-  rules.reverse();
+  return rules;
+}
+
+/**
+ * Parse a CODEOWNERS file into a `path → is it owned` test. The last matching line wins,
+ * and a matching line with no owner un-owns.
+ */
+export function parseCodeowners(text) {
+  const rules = codeownersRules(text).reverse();
   return (path) => rules.find((r) => r.re.test(path))?.owned ?? false;
 }
