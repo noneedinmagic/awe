@@ -32,6 +32,12 @@ test('glob semantics', () => {
   assert.ok(matchesAny('go.mod', ['go.mod', 'go.sum']));
 });
 
+test('glob semantics: `**` spans any character', () => {
+  assert.ok(globToRegExp('docs/**').test('docs/a\nb.md'));
+  assert.ok(globToRegExp('**/*.sql').test('a\nb/c.sql'));
+  assert.ok(globToRegExp('*.sql').test('a\nb/c.sql'), 'slashless matches any depth');
+});
+
 test('glob semantics: leading `/` root-anchors instead of matching a literal slash (codex review round 2 finding on #1)', () => {
   // GitHub's PR-files API returns filenames repo-relative, never with a leading slash.
   assert.ok(globToRegExp('/src/auth/**').test('src/auth/login.ts'));

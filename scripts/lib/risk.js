@@ -49,7 +49,7 @@ export function globToRegExp(glob) {
     else if (pattern[i] === '?') { src += '[^/]'; i += 1; }
     else { src += pattern[i].replace(/[.+^${}()|[\]\\]/g, '\\$&'); i += 1; }
   }
-  return new RegExp(rooted || pattern.includes('/') ? `^${src}$` : `^(?:.*/)?${src}$`);
+  return new RegExp(rooted || pattern.includes('/') ? `^${src}$` : `^(?:.*/)?${src}$`, 's');
 }
 
 export function matchesAny(path, patterns) {
