@@ -45,15 +45,23 @@ export function qualifyUnresolvedThreads(threads, policy) {
  * the root author (a summoned `@claude review`) AND the fixer replying to it, so once
  * the fixer replies, `last.author` is still `claude[bot]`, identical to `root` — a
  * login-equality check would read that as "still unanswered" forever.
+ *
+ * The PR `author` can also be a reviewer actor or a listed human. Its reply in a thread
+ * another reviewer-role agent opened is a push-back, not that side's voice: the fixer
+ * prompt already reads it as answered, and a reviewer that adopts the thread adjudicates
+ * it. (A neutral reviewer adopts every such thread, a vendored one only its own vendor's;
+ * an unadopted one re-queues until the round cap.) In any other thread no reviewer can
+ * adjudicate, so the author's voice still counts there.
  */
-export function unansweredThreads(threads, policy) {
+export function unansweredThreads(threads, policy, author) {
   const voices = new Set([...policy.humans, ...policy.reviewerActors, policy.codexActor]);
   const roleAgents = new Set(reviewerRoleAgents(policy));
   return qualifyUnresolvedThreads(threads, policy).filter((t) => {
     const last = (t.comments ?? []).at(-1);
     const root = t.comments?.[0]?.author;
     const freshOrigination = t.comments.length === 1 && roleAgents.has(root);
-    return !!last && (voices.has(last.author) || freshOrigination);
+    const authorPushBack = last?.author === author && root !== author && roleAgents.has(root);
+    return !!last && ((voices.has(last.author) && !authorPushBack) || freshOrigination);
   });
 }
 

@@ -101,7 +101,9 @@ reserved for whichever actor did *not* make the claim being closed.
 **Answered thread** / **unanswered thread**:
 Whether the fixer has replied since a reviewer or human last spoke in an open thread. The
 fix-outcome classifier (state-machine `disputed` no-push rounds) counts only unanswered
-threads at `adjudicate`/`reviewer` — an answered push-back re-queues for adjudication
+threads at `adjudicate`/`reviewer`. In a thread another reviewer-role agent opened, the PR
+author's reply leaves it answered even when the author is also a reviewer or a listed
+human. An answered push-back re-queues for adjudication
 instead of an immediate human handoff, where a `fixer`-tier round still requires the
 round to have been an open-thread block.
 

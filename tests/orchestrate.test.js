@@ -1440,3 +1440,68 @@ test('main: warnings that need no tree survive a truncated or failed tree fetch'
     assert.match(warnings[1], /codeowners\/errors/);
   }
 });
+
+// A PR author that is also a listed reviewer or human: its reply in a thread a reviewer
+// opened is neither side's voice.
+const authorVoicePolicy = parsePolicy(
+  'version: 1\nmode: active\nauthors: ["claude-agent[bot]"]\nhumans: [oleh]\n'
+  + 'backends: { reviewer: [local-agent], fixer: [claude-code-action] }\n'
+  + 'reviewers:\n  actors: ["codex-agent[bot]", "claude-agent[bot]"]\n'
+  + '  vendors: { codex: ["codex-agent[bot]"], claude: ["claude-agent[bot]", "claude[bot]"] }\n'
+  + '  thread_authority: reviewer\n',
+);
+const threadsGh = (...threads) => ({ graphql: async () => ({ repository: { pullRequest: { reviewThreads: {
+  nodes: threads.map((authors, i) => ({
+    id: `t${i}`, isResolved: false, path: `${i}.js`, comments: { nodes: authors.map((login) => ({ author: { login } })) },
+  })),
+  pageInfo: { hasNextPage: false, endCursor: null },
+} } } }) });
+const [codex, author] = ['codex-agent[bot]', 'claude-agent[bot]'];
+
+for (const [name, prAuthor, thread, unanswered] of [
+  ['reviewer → fixer → author push-back', author, [codex, 'claude[bot]', author], false],
+  ['reviewer → author', author, [codex, author], false],
+  ['the reviewer replied after the push-back', author, [codex, author, codex], true],
+  ['a fresh reviewer thread', author, [codex], true],
+  ['a thread the bot author opened', author, [author], true],
+  ['reviewer → human author', 'oleh', [codex, 'oleh'], false],
+  ['the human author’s own thread, no reply', 'oleh', ['oleh'], true],
+  ['a non-reviewer opened it, human author replied', 'oleh', ['stranger', 'oleh'], true],
+  ['a non-reviewer opened it, bot author replied', author, ['oleh', author], true],
+  ['a listed human who is not the author', author, [codex, 'oleh'], true],
+]) {
+  test(`classifierThreads: PR author voice — ${name}: ${unanswered ? 'unanswered' : 'answered'}`, async () => {
+    const open = await classifierThreads(threadsGh(thread), 'o/r', 1, authorVoicePolicy, { author: prAuthor });
+    assert.equal(open.length, unanswered ? 1 : 0);
+  });
+}
+
+test('classifierThreads: the PR author’s push-back still counts for /ai refresh and ai:ready', async () => {
+  const open = await classifierThreads(threadsGh([codex, author]), 'o/r', 1, authorVoicePolicy, { forRefresh: true, author });
+  assert.equal(open.length, 1);
+});
+
+test('main: a no-push round whose only thread ends with the PR author’s push-back re-queues for the reviewer', async () => {
+  const sha = 'aaaa000011112222333344445555666677778888';
+  const stuck = newState(12, sha, 'active');
+  Object.assign(stuck, { state: 'ai:fixing', round: 1, roundOrigin: 'auto' });
+  const { calls, env, gh } = mainFixture({
+    policyYaml: mainPolicy.replace(
+      'reviewers: { actors: ["reviewer[bot]"], vendors: { codex: ["reviewer[bot]"] } }',
+      'reviewers: { actors: ["reviewer[bot]", "author[bot]"], vendors: { codex: ["reviewer[bot]"], claude: ["author[bot]"] }, thread_authority: reviewer }',
+    ),
+  });
+  const basePaginate = gh.paginate;
+  gh.paginate = async (path) => (path === '/repos/o/r/issues/12/comments'
+    ? [{ id: 50, user: { login: 'github-actions[bot]' }, body: renderComment(stuck) }]
+    : basePaginate(path));
+  gh.graphql = threadsGh(['reviewer[bot]', 'author[bot]']).graphql;
+  Object.assign(env, { PR_NUMBER: '12', FIX_OUTCOME: 'disputed' });
+
+  await main({ env, gh, sendTelegram: async () => true, argv: ['node', 'orchestrate.js', 'fix-result'] });
+
+  const patch = calls.find((c) => c.method === 'PATCH' && c.path === '/repos/o/r/issues/comments/50');
+  const state = parseStateComment(patch.body.body);
+  assert.equal(state.handoff.reason, null);
+  assert.equal(state.state, 'ai:reviewing');
+});

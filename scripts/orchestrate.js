@@ -676,7 +676,7 @@ export async function classifierThreads(gh, repo, prNumber, policy, opts) {
 // `fixerReplied` is computed from the FULL qualifying set, before the `adjudicate`/`reviewer`
 // narrowing below drops answered threads — the narrowed list alone can't say "replied in none".
 // `fixRunStartedAt` bounds it to the current fixer run (see fixerRepliedAny); absent → null.
-export async function classifierThreadsDetailed(gh, repo, prNumber, policy, { forRefresh = false, fixRunStartedAt = null } = {}) {
+export async function classifierThreadsDetailed(gh, repo, prNumber, policy, { forRefresh = false, fixRunStartedAt = null, author } = {}) {
   try {
     const threads = await fetchReviewThreads(gh, repo, prNumber);
     // At `thread_authority: fixer` (the default) this is unchanged — every qualifying
@@ -691,7 +691,7 @@ export async function classifierThreadsDetailed(gh, repo, prNumber, policy, { fo
     // trying to tell a push-back apart from an unaddressed finding.
     const open = forRefresh || policy.threadAuthority === 'fixer'
       ? qualifyUnresolvedThreads(threads, policy)
-      : unansweredThreads(threads, policy);
+      : unansweredThreads(threads, policy, author);
     return { open, fixerReplied: fixerRepliedAny(threads, policy, fixRunStartedAt) };
   } catch (err) {
     console.warn(`classifier threads: ${err.message}`);
@@ -1011,7 +1011,7 @@ export async function main({ env = process.env, gh: injectedGh, sendTelegram = d
   }
   const classified = (fixResultMode && fixResult.outcome === 'disputed') || humanCommand?.type === 'refresh' || approachingReady
     ? await classifierThreadsDetailed(gh, repo, prNumber, policy,
-      { forRefresh: humanCommand?.type === 'refresh' || approachingReady, fixRunStartedAt })
+      { forRefresh: humanCommand?.type === 'refresh' || approachingReady, fixRunStartedAt, author: pr.author })
     : null;
   const openThreads = classified?.open ?? null;
   // null (unknown) when the fetch failed or wasn't needed — reduce() never reads that as silent.
